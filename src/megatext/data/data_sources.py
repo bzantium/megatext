@@ -144,8 +144,10 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         else:
             raise ValueError(f"Unknown data_type: {data_type}")
 
-        all_doc_lengths = self._backend.doc_lengths
-        total_docs = len(all_doc_lengths)
+        # Document count comes from the .idx header — do NOT touch
+        # backend.doc_lengths here, it forces a full read of every .idx
+        # (175 GB+ on large corpora) and allocates an int64 cumsum alongside it.
+        total_docs = len(self._backend)
 
         # Compute split boundaries
         split_sum = sum(split)
@@ -158,7 +160,10 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         doc_start = boundaries[split_index]
         doc_end = boundaries[split_index + 1]
         self._doc_ids = np.arange(doc_start, doc_end, dtype=np.int32)
-        self._split_doc_lengths = all_doc_lengths[doc_start:doc_end]
+        # Materialized lazily — only the index-building path needs the whole
+        # array. Sample reads use backend.doc_length() for O(1) lookups.
+        self._split_doc_lengths_arr = None
+        self._doc_split = (doc_start, doc_end)
 
         if len(self._doc_ids) == 0:
             self._document_index = None
@@ -168,15 +173,18 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             self._packed_sample_index = None
             return
 
-        # Auto-compute num_epochs from num_samples
-        tokens_per_epoch = int(np.sum(self._split_doc_lengths))
-        num_epochs = _get_num_epochs(num_samples, tokens_per_epoch, seq_len, add_extra_token)
-
         # Build or load cached indices
         if cache_dir:
             cache_path = str(cache_dir)
         else:
             cache_path = str(data_path)
+
+        # Auto-compute num_epochs from num_samples. tokens_per_epoch is cached
+        # separately (a single scalar) because computing it is what forces the
+        # expensive full .idx scan, and it is needed *before* the index cache
+        # key can be derived.
+        tokens_per_epoch = self._load_or_build_tokens_per_epoch(data_path, cache_path)
+        num_epochs = _get_num_epochs(num_samples, tokens_per_epoch, seq_len, add_extra_token)
 
         if packing_type == "greedy":
             self._document_index, self._sample_index, self._shuffle_index = (
@@ -210,6 +218,46 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             )
             self._document_index = None
             self._sample_index = None
+
+    @property
+    def _split_doc_lengths(self) -> np.ndarray:
+        """Per-document lengths for this split, materialized on first use.
+
+        Only the index-building path needs the full array; a warm index cache
+        never touches it.
+        """
+        if self._split_doc_lengths_arr is None:
+            doc_start, doc_end = self._doc_split
+            max_logging.log(
+                f"Materializing doc_lengths for {self._data_path} "
+                f"(docs {doc_start}:{doc_end}) — this reads the full .idx"
+            )
+            self._split_doc_lengths_arr = self._backend.doc_lengths[doc_start:doc_end]
+        return self._split_doc_lengths_arr
+
+    def _load_or_build_tokens_per_epoch(self, data_path: str, cache_dir: str) -> int:
+        """Total tokens in this split, cached as a scalar.
+
+        Independent of num_samples/num_epochs, so the key stays valid across
+        schedule changes — unlike the index cache it guards.
+        """
+        doc_start, doc_end = self._doc_split
+        key = json.dumps(
+            {"dataset_path": data_path, "split": f"{doc_start}:{doc_end}"},
+            indent=4,
+            sort_keys=True,
+        )
+        _cache_makedirs(cache_dir)
+        cache_file = _cache_path(
+            cache_dir, f"{hashlib.md5(key.encode()).hexdigest()}-tokens_per_epoch.npy"
+        )
+        if _cache_exists(cache_file):
+            return int(_cache_load(cache_file).item())
+
+        tokens_per_epoch = int(np.sum(self._split_doc_lengths))
+        _cache_save(cache_file, np.array(tokens_per_epoch, dtype=np.int64))
+        max_logging.log(f"Cached tokens_per_epoch={tokens_per_epoch} for {data_path}")
+        return tokens_per_epoch
 
     def __repr__(self) -> str:
         return (
@@ -246,8 +294,11 @@ class DocumentDataSource(grain.RandomAccessDataSource):
 
         while remaining > 0 and pos < len(self._document_index):
             doc_id = int(self._document_index[pos])
-            real_doc_id = int(self._doc_ids[doc_id]) if doc_id < len(self._doc_ids) else doc_id
-            doc_len = int(self._split_doc_lengths[doc_id]) if doc_id < len(self._split_doc_lengths) else 0
+            in_split = doc_id < len(self._doc_ids)
+            real_doc_id = int(self._doc_ids[doc_id]) if in_split else doc_id
+            # O(1) lookup — materializing the whole length array here would
+            # pull the entire .idx into memory on every process.
+            doc_len = self._backend.doc_length(real_doc_id) if in_split else 0
             available = doc_len - offset
 
             if available <= 0:

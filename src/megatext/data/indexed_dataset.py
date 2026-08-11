@@ -146,11 +146,29 @@ class MMapIndexedDataset:
 
     @property
     def doc_lengths(self) -> np.ndarray:
+        """Materialize all document lengths.
+
+        Expensive: forces a full read of the memory-mapped ``sequence_lengths``
+        and ``document_indices`` arrays and allocates an int64 cumsum alongside
+        them. Prefer :meth:`doc_length` for single-document lookups.
+        """
         cumsum = np.zeros(len(self._sequence_lengths) + 1, dtype=np.int64)
         np.cumsum(self._sequence_lengths, out=cumsum[1:])
         starts = self._document_indices[:-1].astype(np.intp)
         ends = self._document_indices[1:].astype(np.intp)
         return (cumsum[ends] - cumsum[starts]).astype(np.int32)
+
+    def doc_length(self, idx: int) -> int:
+        """Length of a single document. O(sequences-per-doc), no full scan."""
+        if idx < 0:
+            idx += self._num_docs
+        if idx < 0 or idx >= self._num_docs:
+            return 0
+        seq_start = int(self._document_indices[idx])
+        seq_end = int(self._document_indices[idx + 1])
+        if seq_end - seq_start == 1:
+            return int(self._sequence_lengths[seq_start])
+        return int(self._sequence_lengths[seq_start:seq_end].sum())
 
     def _read_sequence(self, seq_idx: int) -> np.ndarray:
         pointer = int(self._sequence_pointers[seq_idx])
@@ -215,6 +233,14 @@ class ArrayRecordDocDataset:
     def doc_lengths(self) -> np.ndarray:
         return self._doc_lengths_arr
 
+    def doc_length(self, idx: int) -> int:
+        """Length of a single document."""
+        if idx < 0:
+            idx += self._total_docs
+        if idx < 0 or idx >= self._total_docs:
+            return 0
+        return int(self._doc_lengths_arr[idx])
+
 
 class MultiFileIndexedDataset:
     """Concatenates multiple sub-datasets discovered from *.idx files in a directory.
@@ -278,6 +304,15 @@ class MultiFileIndexedDataset:
     @property
     def doc_lengths(self) -> np.ndarray:
         return np.concatenate([ds.doc_lengths for ds in self._datasets])
+
+    def doc_length(self, idx: int) -> int:
+        """Length of a single document. Dispatches to the owning shard."""
+        if idx < 0:
+            idx += self._total_len
+        if idx < 0 or idx >= self._total_len:
+            return 0
+        ds_id = self._find_dataset(idx)
+        return self._datasets[ds_id].doc_length(idx - self._offsets[ds_id])
 
     def _find_dataset(self, idx: int) -> int:
         lo, hi = 0, len(self._offsets) - 1
