@@ -212,7 +212,8 @@ def _build_data_source(config, split_index: int):
     split = _parse_split(config.data_split)
     entries = _parse_data_path(config.dataset_path)
 
-    total_num_samples = config.steps * int(config.per_device_batch_size * jax.device_count())
+    global_batch_size = int(config.per_device_batch_size * jax.device_count() * config.gradient_accumulation_steps)
+    total_num_samples = config.steps * global_batch_size
     total_weight = sum(w for w, _ in entries)
 
     data_type = config.dataset_type
