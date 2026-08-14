@@ -303,7 +303,13 @@ class MultiFileIndexedDataset:
 
     @property
     def doc_lengths(self) -> np.ndarray:
-        return np.concatenate([ds.doc_lengths for ds in self._datasets])
+        result = np.empty(self._total_len, dtype=np.int32)
+        offset = 0
+        for ds in self._datasets:
+            n = len(ds)
+            result[offset : offset + n] = ds.doc_lengths
+            offset += n
+        return result
 
     def doc_length(self, idx: int) -> int:
         """Length of a single document. Dispatches to the owning shard."""

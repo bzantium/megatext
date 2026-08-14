@@ -219,10 +219,13 @@ def _build_data_source(config, split_index: int):
     data_type = config.dataset_type
     sources = []
     weights = []
+    total_samples = 0
     for weight, path in entries:
         # Per-source num_samples (Megatron: weight * total * 1.005 margin)
         norm_weight = weight / total_weight
         num_samples = int(math.ceil(total_num_samples * norm_weight * 1.005))
+        # Set the blend size based on the actual requested sample count.
+        total_samples += num_samples
 
         src = DocumentDataSource(
             data_path=path,
@@ -247,7 +250,6 @@ def _build_data_source(config, split_index: int):
     if len(sources) == 1:
         return sources[0]
 
-    total_samples = sum(len(s) for s in sources)
     return BlendedDataSource(sources, weights, size=total_samples)
 
 
