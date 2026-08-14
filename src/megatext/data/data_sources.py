@@ -536,13 +536,7 @@ def _build_shuffle_index_with_separate_epoch(
     # in the document_index falls in the last epoch's range.
     final_epoch_doc_start = num_documents * (num_epochs - 1)
 
-    # Find the first sample whose doc position is >= final_epoch_doc_start
-    num_samples_sans_final = total_samples
-    for i in range(total_samples):
-        doc_pos = int(sample_index[i, 0])
-        if doc_pos >= final_epoch_doc_start:
-            num_samples_sans_final = i
-            break
+    num_samples_sans_final = int(np.searchsorted(sample_index[:total_samples, 0], final_epoch_doc_start, side="left"))
 
     num_samples_from_final_epoch = total_samples - num_samples_sans_final
 
