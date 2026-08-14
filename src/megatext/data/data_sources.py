@@ -31,6 +31,7 @@ import numpy as np
 from megatext.utils import logging as max_logging
 from megatext.data.indexed_dataset import make_arecord_dataset, make_mmap_dataset
 from megatext.data.packing import build_greedy_sample_index, build_packed_sample_index
+from megatext.data import _memmap_pickle # only import
 
 
 # ── GCS-aware cache I/O ─────────────────────────────────────────────────────

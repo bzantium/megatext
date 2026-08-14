@@ -49,6 +49,11 @@ _DTYPE_CODE_TO_NUMPY = {
 _NUMPY_TO_DTYPE_CODE = {v: k for k, v in _DTYPE_CODE_TO_NUMPY.items()}
 
 
+def make_memmap_view(mm: np.memmap, dtype, count: int, offset: int) -> np.memmap:
+    itemsize = np.dtype(dtype).itemsize
+    return mm[offset : offset + count * itemsize].view(dtype)
+
+
 def write_index(path: str | Path, doc_lengths: np.ndarray) -> None:
     """Write document lengths to an index.idx file (raw int32 binary)."""
     arr = np.asarray(doc_lengths, dtype=np.int32)
@@ -99,18 +104,18 @@ class MMapIndexedDataset:
         offset = _IDX_HEADER_SIZE
 
         sl_bytes = seq_count * 4
-        self._sequence_lengths = np.frombuffer(
+        self._sequence_lengths = make_memmap_view(
             idx_mmap, dtype=np.int32, count=seq_count, offset=offset
         )
         offset += sl_bytes
 
         sp_bytes = seq_count * 8
-        self._sequence_pointers = np.frombuffer(
+        self._sequence_pointers = make_memmap_view(
             idx_mmap, dtype=np.int64, count=seq_count, offset=offset
         )
         offset += sp_bytes
 
-        self._document_indices = np.frombuffer(
+        self._document_indices = make_memmap_view(
             idx_mmap, dtype=np.int64, count=doc_count, offset=offset
         )
 
