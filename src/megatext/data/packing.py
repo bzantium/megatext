@@ -24,30 +24,11 @@ import numpy as np
 from megatext.data._helpers import build_best_fit_sample_idx, build_greedy_sample_idx
 from megatext.utils import logging as max_logging
 
-_SUM_CHUNK = 1 << 24  # document positions summed per chunk (~64 MB of int32 lengths)
-
-
-def _sum_lengths(
-    doc_lengths: np.ndarray, document_index: np.ndarray, divisor: int = 0
-) -> int:
-    """Sum of doc_lengths[document_index] (or of its // divisor) without the full gather.
-
-    document_index spans every epoch, so gathering it at once allocates one
-    length per document per epoch, tens of GB for sources with billions of
-    documents. Summing in chunks keeps the peak at one chunk.
-    """
-    total = 0
-    for start in range(0, len(document_index), _SUM_CHUNK):
-        part = doc_lengths[document_index[start : start + _SUM_CHUNK]]
-        if divisor:
-            part = part // divisor
-        total += int(part.sum(dtype=np.int64))
-    return total
-
-
-def _tokens_per_epoch(doc_lengths: np.ndarray, document_index: np.ndarray, num_epochs: int) -> int:
-    """Tokens in one epoch; document_index holds num_epochs shuffled copies of the documents."""
-    return _sum_lengths(doc_lengths, document_index) // max(num_epochs, 1)
+def _index_for_cpp(document_index: np.ndarray) -> np.ndarray:
+    """Pass int32 and int64 indices to C++ as is; only other dtypes are converted."""
+    if document_index.dtype in (np.int32, np.int64):
+        return np.ascontiguousarray(document_index)
+    return document_index.astype(np.int64)
 
 
 def build_greedy_sample_index(
@@ -64,11 +45,12 @@ def build_greedy_sample_index(
     Each row = (doc_index_position, offset_within_doc).
     """
     if tokens_per_epoch <= 0:
-        tokens_per_epoch = _tokens_per_epoch(doc_lengths, document_index, num_epochs)
+        # One epoch covers every document once.
+        tokens_per_epoch = int(doc_lengths.sum(dtype=np.int64))
 
     return build_greedy_sample_idx(
         doc_lengths.astype(np.int32, copy=False),
-        document_index.astype(np.int64, copy=False),
+        _index_for_cpp(document_index),
         seq_len,
         num_epochs,
         tokens_per_epoch,
@@ -102,12 +84,13 @@ def build_packed_sample_index(
         sample_index: ``[M+1]`` int64 — boundaries into chunk_index.
     """
     if tokens_per_epoch <= 0:
-        tokens_per_epoch = _tokens_per_epoch(doc_lengths, document_index, num_epochs)
+        # One epoch covers every document once.
+        tokens_per_epoch = int(doc_lengths.sum(dtype=np.int64))
 
     max_chunks_cpp = max_chunks_per_sample if max_chunks_per_sample > 0 else -1
     chunk_index, sample_index = build_best_fit_sample_idx(
         doc_lengths.astype(np.int32, copy=False),
-        document_index.astype(np.int64, copy=False),
+        _index_for_cpp(document_index),
         seq_len,
         num_epochs,
         tokens_per_epoch,
@@ -116,9 +99,5 @@ def build_packed_sample_index(
         max_chunks_cpp,
     )
     num_samples = len(sample_index) - 1
-    num_full = _sum_lengths(doc_lengths, document_index, divisor=seq_len)
-    num_packed = num_samples - num_full
-    max_logging.log(
-        f"Packing (best_fit/C++): {num_full} full + {num_packed} packed = {num_samples} samples"
-    )
+    max_logging.log(f"Packing (best_fit/C++): {num_samples} samples from {len(chunk_index)} chunks")
     return np.asarray(chunk_index, dtype=np.int64), np.asarray(sample_index, dtype=np.int64)

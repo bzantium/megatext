@@ -27,9 +27,12 @@ namespace py = pybind11;
 //      [..., 0] = index into doc_idx
 //      [..., 1] = offset within that document
 // ---------------------------------------------------------------------------
+// IndexT is the document-index dtype (int32 for most sources, int64 past
+// 2^31 - 1 documents); both are bound below so neither is copied on the way in.
+template <typename IndexT>
 py::array_t<int64_t> build_greedy_sample_idx(
     const py::array_t<int32_t> &sizes_,
-    const py::array_t<int64_t> &doc_idx_,
+    const py::array_t<IndexT> &doc_idx_,
     const int32_t seq_length,
     const int32_t num_epochs,
     const int64_t tokens_per_epoch,
@@ -41,7 +44,7 @@ py::array_t<int64_t> build_greedy_sample_idx(
   assert(tokens_per_epoch > 1);
 
   auto sizes = sizes_.unchecked<1>();
-  auto doc_idx = doc_idx_.unchecked<1>();
+  auto doc_idx = doc_idx_.template unchecked<1>();
 
   int64_t num_samples = 0;
   if (drop_last_partial_sequence) {
@@ -102,9 +105,10 @@ py::array_t<int64_t> build_greedy_sample_idx(
 // 2. Best-fit bin packing with segment tree
 //    Returns (chunk_index [N, 3], sample_index [M+1])
 // ---------------------------------------------------------------------------
+template <typename IndexT>
 py::tuple build_best_fit_sample_idx(
     const py::array_t<int32_t> &sizes_,
-    const py::array_t<int64_t> &doc_idx_,
+    const py::array_t<IndexT> &doc_idx_,
     const int32_t seq_length,
     const int32_t num_epochs,
     const int64_t tokens_per_epoch,
@@ -117,7 +121,7 @@ py::tuple build_best_fit_sample_idx(
   assert(tokens_per_epoch > 1);
 
   auto sizes = sizes_.unchecked<1>();
-  auto doc_idx = doc_idx_.unchecked<1>();
+  auto doc_idx = doc_idx_.template unchecked<1>();
 
   // Upper bound on samples (used for pre-allocation).
   int64_t num_samples = 0;
@@ -288,12 +292,25 @@ py::tuple build_best_fit_sample_idx(
 // ---------------------------------------------------------------------------
 PYBIND11_MODULE(_helpers, m) {
   m.doc() = "Fast index-building helpers for megatext data pipelines";
-  m.def("build_greedy_sample_idx", &build_greedy_sample_idx,
+  // int32 first, then int64: pybind11 tries every overload without conversion
+  // before converting, so each index dtype binds to its own overload as is.
+  m.def("build_greedy_sample_idx", &build_greedy_sample_idx<int32_t>,
+        py::arg("sizes"), py::arg("doc_idx").noconvert(), py::arg("seq_length"),
+        py::arg("num_epochs"), py::arg("tokens_per_epoch"),
+        py::arg("drop_last_partial_sequence") = true,
+        py::arg("add_extra_token") = 1);
+  m.def("build_greedy_sample_idx", &build_greedy_sample_idx<int64_t>,
         py::arg("sizes"), py::arg("doc_idx"), py::arg("seq_length"),
         py::arg("num_epochs"), py::arg("tokens_per_epoch"),
         py::arg("drop_last_partial_sequence") = true,
         py::arg("add_extra_token") = 1);
-  m.def("build_best_fit_sample_idx", &build_best_fit_sample_idx,
+  m.def("build_best_fit_sample_idx", &build_best_fit_sample_idx<int32_t>,
+        py::arg("sizes"), py::arg("doc_idx").noconvert(), py::arg("seq_length"),
+        py::arg("num_epochs"), py::arg("tokens_per_epoch"),
+        py::arg("drop_last_partial_sequence") = true,
+        py::arg("add_extra_token") = 1,
+        py::arg("max_num_chunks_per_sample") = -1);
+  m.def("build_best_fit_sample_idx", &build_best_fit_sample_idx<int64_t>,
         py::arg("sizes"), py::arg("doc_idx"), py::arg("seq_length"),
         py::arg("num_epochs"), py::arg("tokens_per_epoch"),
         py::arg("drop_last_partial_sequence") = true,

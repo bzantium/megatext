@@ -56,16 +56,25 @@ def test_arecord_token_width(tmp_path, dtype, ok):
             ArrayRecordDocDataset(prefix)
 
 
-def test_sum_lengths_matches_gather(monkeypatch):
+@pytest.mark.parametrize("builder", ["greedy", "best_fit"])
+def test_cpp_builders_accept_int32_and_int64_indices(builder):
+    """Both index dtypes bind to their own C++ overload and give the same result."""
     from megatext.data import packing
 
     rng = np.random.RandomState(0)
-    doc_lengths = rng.randint(1, 5000, size=1000).astype(np.int32)
-    document_index = np.concatenate([rng.permutation(1000) for _ in range(3)]).astype(np.int32)
-    monkeypatch.setattr(packing, "_SUM_CHUNK", 7)  # force many chunks
-    assert packing._sum_lengths(doc_lengths, document_index) == int(doc_lengths[document_index].sum(dtype=np.int64))
-    assert packing._sum_lengths(doc_lengths, document_index, divisor=128) == int((doc_lengths[document_index] // 128).sum())
-    assert packing._tokens_per_epoch(doc_lengths, document_index, 3) == int(doc_lengths.sum(dtype=np.int64))
+    doc_lengths = rng.randint(1, 300, size=200).astype(np.int32)
+    idx64 = np.concatenate([rng.permutation(200) for _ in range(2)]).astype(np.int64)
+    idx32 = idx64.astype(np.int32)
+    assert packing._index_for_cpp(idx32).dtype == np.int32
+    if builder == "greedy":
+        a = packing.build_greedy_sample_index(idx32, doc_lengths, seq_len=64, num_epochs=2)
+        b = packing.build_greedy_sample_index(idx64, doc_lengths, seq_len=64, num_epochs=2)
+        np.testing.assert_array_equal(a, b)
+    else:
+        a = packing.build_packed_sample_index(idx32, doc_lengths, seq_len=64, num_epochs=2)
+        b = packing.build_packed_sample_index(idx64, doc_lengths, seq_len=64, num_epochs=2)
+        for x, y in zip(a, b):
+            np.testing.assert_array_equal(x, y)
 
 
 def test_greedy_default_tokens_per_epoch_with_epochs():
