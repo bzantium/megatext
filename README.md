@@ -313,6 +313,10 @@ kubectl logs <pod-name> --tail=20
 
 ---
 
+## Acknowledgements
+
+Research supported with Cloud TPUs from Google's [TPU Research Cloud (TRC)](https://sites.research.google/trc/about/).
+
 ## License
 
 Apache 2.0 — see individual file headers for details.
