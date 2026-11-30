@@ -31,6 +31,7 @@ import numpy as np
 from megatext.utils import logging as max_logging
 from megatext.data.indexed_dataset import make_arecord_dataset, make_mmap_dataset
 from megatext.data.packing import build_greedy_sample_index, build_packed_sample_index
+from megatext.data import _memmap_pickle # only import
 
 
 # ── GCS-aware cache I/O ─────────────────────────────────────────────────────
@@ -74,7 +75,7 @@ def _cache_load(path: str) -> np.ndarray:
     if _is_gcs(path):
         with _get_fs().open(path, "rb") as f:
             return np.load(f)
-    return np.load(path)
+    return np.load(path, mmap_mode="r")
 
 
 def _get_num_epochs(
@@ -144,8 +145,10 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         else:
             raise ValueError(f"Unknown data_type: {data_type}")
 
-        all_doc_lengths = self._backend.doc_lengths
-        total_docs = len(all_doc_lengths)
+        # Document count comes from the .idx header — do NOT touch
+        # backend.doc_lengths here, it forces a full read of every .idx
+        # (175 GB+ on large corpora) and allocates an int64 cumsum alongside it.
+        total_docs = len(self._backend)
 
         # Compute split boundaries
         split_sum = sum(split)
@@ -157,10 +160,14 @@ class DocumentDataSource(grain.RandomAccessDataSource):
 
         doc_start = boundaries[split_index]
         doc_end = boundaries[split_index + 1]
-        self._doc_ids = np.arange(doc_start, doc_end, dtype=np.int32)
-        self._split_doc_lengths = all_doc_lengths[doc_start:doc_end]
+        # No need to materialize range(doc_start, doc_end) as an array (np.arange)
+        self._num_split_docs = doc_end - doc_start
+        # Materialized lazily — only the index-building path needs the whole
+        # array. Sample reads use backend.doc_length() for O(1) lookups.
+        self._split_doc_lengths_arr = None
+        self._doc_split = (doc_start, doc_end)
 
-        if len(self._doc_ids) == 0:
+        if self._num_split_docs == 0:
             self._document_index = None
             self._sample_index = np.zeros((1, 2), dtype=np.int64)
             self._shuffle_index = None
@@ -168,15 +175,18 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             self._packed_sample_index = None
             return
 
-        # Auto-compute num_epochs from num_samples
-        tokens_per_epoch = int(np.sum(self._split_doc_lengths))
-        num_epochs = _get_num_epochs(num_samples, tokens_per_epoch, seq_len, add_extra_token)
-
         # Build or load cached indices
         if cache_dir:
             cache_path = str(cache_dir)
         else:
             cache_path = str(data_path)
+
+        # Auto-compute num_epochs from num_samples. tokens_per_epoch is cached
+        # separately (a single scalar) because computing it is what forces the
+        # expensive full .idx scan, and it is needed *before* the index cache
+        # key can be derived.
+        tokens_per_epoch = self._load_or_build_tokens_per_epoch(data_path, cache_path)
+        num_epochs = _get_num_epochs(num_samples, tokens_per_epoch, seq_len, add_extra_token)
 
         if packing_type == "greedy":
             self._document_index, self._sample_index, self._shuffle_index = (
@@ -210,6 +220,51 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             )
             self._document_index = None
             self._sample_index = None
+
+    @property
+    def _split_doc_lengths(self) -> np.ndarray:
+        """Per-document lengths for this split, materialized on first use.
+
+        Only the index-building path needs the full array; a warm index cache
+        never touches it.
+        """
+        if self._split_doc_lengths_arr is None:
+            doc_start, doc_end = self._doc_split
+            max_logging.log(
+                f"Materializing doc_lengths for {self._data_path} "
+                f"(docs {doc_start}:{doc_end}) — this reads the full .idx"
+            )
+            self._split_doc_lengths_arr = self._backend.doc_lengths[doc_start:doc_end]
+        return self._split_doc_lengths_arr
+
+    def _load_or_build_tokens_per_epoch(self, data_path: str, cache_dir: str) -> int:
+        """Total tokens in this split, cached as a scalar.
+
+        Independent of num_samples/num_epochs, so the key stays valid across
+        schedule changes — unlike the index cache it guards.
+        """
+        doc_start, doc_end = self._doc_split
+        key = json.dumps(
+            {
+                "dataset_path": data_path,
+                "data_type": self._data_type,
+                "num_docs": len(self._backend),
+                "split": f"{doc_start}:{doc_end}",
+            },
+            indent=4,
+            sort_keys=True,
+        )
+        _cache_makedirs(cache_dir)
+        cache_file = _cache_path(
+            cache_dir, f"{hashlib.md5(key.encode()).hexdigest()}-tokens_per_epoch.npy"
+        )
+        if _cache_exists(cache_file):
+            return int(_cache_load(cache_file).item())
+
+        tokens_per_epoch = int(np.sum(self._split_doc_lengths))
+        _cache_save(cache_file, np.array(tokens_per_epoch, dtype=np.int64))
+        max_logging.log(f"Cached tokens_per_epoch={tokens_per_epoch} for {data_path}")
+        return tokens_per_epoch
 
     def __repr__(self) -> str:
         return (
@@ -246,8 +301,11 @@ class DocumentDataSource(grain.RandomAccessDataSource):
 
         while remaining > 0 and pos < len(self._document_index):
             doc_id = int(self._document_index[pos])
-            real_doc_id = int(self._doc_ids[doc_id]) if doc_id < len(self._doc_ids) else doc_id
-            doc_len = int(self._split_doc_lengths[doc_id]) if doc_id < len(self._split_doc_lengths) else 0
+            in_split = doc_id < self._num_split_docs
+            real_doc_id = self._doc_split[0] + doc_id if in_split else doc_id
+            # O(1) lookup — materializing the whole length array here would
+            # pull the entire .idx into memory on every process.
+            doc_len = self._backend.doc_length(real_doc_id) if in_split else 0
             available = doc_len - offset
 
             if available <= 0:
@@ -292,7 +350,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             offset = int(self._chunk_index[ci, 1])
             length = int(self._chunk_index[ci, 2])
 
-            real_doc_id = int(self._doc_ids[doc_id_local])
+            real_doc_id = self._doc_split[0] + doc_id_local
             chunk_tokens = self._backend.get(real_doc_id, offset=offset, length=length)
 
             end_pos = min(pos + length, target_len)
@@ -330,6 +388,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
                 "sequence_length": seq_len,
                 "random_seed": seed,
                 "split": f"{split[0]}:{split[1]}",
+                "split_docs": f"{self._doc_split[0]}:{self._doc_split[1]}",
                 "num_epochs": num_epochs,
                 "num_samples": num_samples,
             },
@@ -350,10 +409,10 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             shuffle_index = _cache_load(shuffle_idx_path)
             return document_index, sample_index, shuffle_index
 
-        max_logging.log(f"Building indices (seq_len={seq_len}, epochs={num_epochs}, docs={len(self._doc_ids)})...")
+        max_logging.log(f"Building indices (seq_len={seq_len}, epochs={num_epochs}, docs={self._num_split_docs})...")
 
         rng = np.random.RandomState(seed)
-        num_split_docs = len(self._doc_ids)
+        num_split_docs = self._num_split_docs
 
         document_index = _build_document_index(num_split_docs, num_epochs, rng)
         sample_index = build_greedy_sample_index(
@@ -373,7 +432,12 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         _cache_save(shuffle_idx_path, shuffle_index)
         max_logging.log(f"Built {len(sample_index) - 1} samples, cached to {cache_dir}")
 
-        return document_index, sample_index, shuffle_index
+        if _is_gcs(cache_dir):
+            # A GCS load reads the whole file into RAM, so keep the arrays we have.
+            return document_index, sample_index, shuffle_index
+        # Drop the in-RAM arrays and reopen the local cache as read-only memmaps.
+        del document_index, sample_index, shuffle_index
+        return _cache_load(doc_idx_path), _cache_load(sample_idx_path), _cache_load(shuffle_idx_path)
 
     def _load_or_build_packed_indices(
         self,
@@ -395,6 +459,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
                 "sequence_length": seq_len,
                 "random_seed": seed,
                 "split": f"{split[0]}:{split[1]}",
+                "split_docs": f"{self._doc_split[0]}:{self._doc_split[1]}",
                 "num_epochs": num_epochs,
                 "num_samples": num_samples,
                 "max_chunks_per_sample": max_chunks_per_sample,
@@ -414,11 +479,11 @@ class DocumentDataSource(grain.RandomAccessDataSource):
             return _cache_load(chunk_idx_path), _cache_load(sample_idx_path), _cache_load(shuffle_idx_path)
 
         max_logging.log(
-            f"Building packed indices (best_fit, seq_len={seq_len}, epochs={num_epochs}, docs={len(self._doc_ids)})..."
+            f"Building packed indices (best_fit, seq_len={seq_len}, epochs={num_epochs}, docs={self._num_split_docs})..."
         )
 
         rng = np.random.RandomState(seed)
-        num_split_docs = len(self._doc_ids)
+        num_split_docs = self._num_split_docs
         document_index = _build_document_index(num_split_docs, num_epochs, rng)
         tokens_per_epoch = int(np.sum(self._split_doc_lengths))
         chunk_index, sample_index = build_packed_sample_index(
@@ -437,20 +502,28 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         _cache_save(shuffle_idx_path, shuffle_index)
         max_logging.log(f"Built {len(sample_index) - 1} packed samples, cached to {cache_dir}")
 
-        return chunk_index, sample_index, shuffle_index
+        if _is_gcs(cache_dir):
+            # A GCS load reads the whole file into RAM, so keep the arrays we have.
+            return chunk_index, sample_index, shuffle_index
+        # Drop the in-RAM arrays and reopen the local cache as read-only memmaps.
+        del document_index, chunk_index, sample_index, shuffle_index
+        return _cache_load(chunk_idx_path), _cache_load(sample_idx_path), _cache_load(shuffle_idx_path)
 
 
 def _build_document_index(
     num_documents: int, num_epochs: int, rng: np.random.RandomState
 ) -> np.ndarray:
-    """Shuffled document ordering for N epochs. Returns 1-D int32 array."""
-    epochs = []
-    for _ in range(num_epochs):
-        order = np.arange(num_documents, dtype=np.int32)
-        rng.shuffle(order)
-        epochs.append(order)
-    return np.concatenate(epochs)
+    """Shuffled document ordering for N epochs. Returns 1-D int32 array.
 
+    Fills one pre-allocated output array in place, epoch-by-epoch, instead of
+    building a Python list of per-epoch arrays and np.concatenate them at the end.
+    """
+    result = np.empty(num_documents * num_epochs, dtype=np.int32)
+    for i in range(num_epochs):
+        epoch = result[i * num_documents : (i + 1) * num_documents]
+        epoch[:] = np.arange(num_documents, dtype=np.int32)
+        rng.shuffle(epoch)
+    return result
 
 
 def _build_shuffle_index_with_separate_epoch(
@@ -475,13 +548,7 @@ def _build_shuffle_index_with_separate_epoch(
     # in the document_index falls in the last epoch's range.
     final_epoch_doc_start = num_documents * (num_epochs - 1)
 
-    # Find the first sample whose doc position is >= final_epoch_doc_start
-    num_samples_sans_final = total_samples
-    for i in range(total_samples):
-        doc_pos = int(sample_index[i, 0])
-        if doc_pos >= final_epoch_doc_start:
-            num_samples_sans_final = i
-            break
+    num_samples_sans_final = int(np.searchsorted(sample_index[:total_samples, 0], final_epoch_doc_start, side="left"))
 
     num_samples_from_final_epoch = total_samples - num_samples_sans_final
 
@@ -643,26 +710,28 @@ def _build_blend_indices(
     # greedy-by-error formula: source ds's k-th sample goes at position
     # floor((k + 0.5) / weight) approximately. We use the exact formula:
     # position_k = smallest i where weight * (i+1) > k, i.e. i = ceil((k+1)/weight) - 1
-    all_positions = []
-    all_ds_ids = []
-    all_sample_ids = []
+    #
+    # Preallocated once and filled per-source by slice, instead of building
+    # Python lists of per-source arrays and np.concatenate them at the end
+    all_positions = np.empty(size, dtype=np.int64)
+    all_ds_ids = np.empty(size, dtype=np.int32)
+    all_sample_ids = np.empty(size, dtype=np.int64)
+
+    offset = 0
     for ds in range(num_sources):
         count = int(per_source[ds])
         if count == 0:
             continue
         w = norm_weights[ds]
         k = np.arange(count, dtype=np.float64)
+        seg = slice(offset, offset + count)
         # Position where the k-th sample of this source would be placed
         # in greedy-by-error: ceil((k+1)/w) - 1
-        positions = np.ceil((k + 1) / w).astype(np.int64) - 1
-        positions = np.clip(positions, 0, size - 1)
-        all_positions.append(positions)
-        all_ds_ids.append(np.full(count, ds, dtype=np.int32))
-        all_sample_ids.append(k.astype(np.int64) % source_lens[ds])
-
-    all_positions = np.concatenate(all_positions)
-    all_ds_ids = np.concatenate(all_ds_ids)
-    all_sample_ids = np.concatenate(all_sample_ids)
+        all_positions[seg] = np.ceil((k + 1) / w).astype(np.int64) - 1
+        np.clip(all_positions[seg], 0, size - 1, out=all_positions[seg])
+        all_ds_ids[seg] = ds
+        all_sample_ids[seg] = k.astype(np.int64) % source_lens[ds]
+        offset += count
 
     # Sort by position to get the interleaved order.
     # Ties broken by source weight (heavier sources first) for consistency.

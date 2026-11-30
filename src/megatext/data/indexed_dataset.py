@@ -49,6 +49,19 @@ _DTYPE_CODE_TO_NUMPY = {
 _NUMPY_TO_DTYPE_CODE = {v: k for k, v in _DTYPE_CODE_TO_NUMPY.items()}
 
 
+def make_memmap_view(mm: np.memmap, dtype, count: int, offset: int) -> np.memmap:
+    """A ``count``-element view of ``dtype`` at byte ``offset`` that stays a memmap.
+
+    Raises like ``np.frombuffer`` did when the file is too short.
+    """
+    nbytes = count * np.dtype(dtype).itemsize
+    if offset < 0 or offset + nbytes > mm.size:
+        raise ValueError(
+            f"index file is too short: need {nbytes} bytes at offset {offset}, file has {mm.size}"
+        )
+    return mm[offset : offset + nbytes].view(dtype)
+
+
 def write_index(path: str | Path, doc_lengths: np.ndarray) -> None:
     """Write document lengths to an index.idx file (raw int32 binary)."""
     arr = np.asarray(doc_lengths, dtype=np.int32)
@@ -99,18 +112,18 @@ class MMapIndexedDataset:
         offset = _IDX_HEADER_SIZE
 
         sl_bytes = seq_count * 4
-        self._sequence_lengths = np.frombuffer(
+        self._sequence_lengths = make_memmap_view(
             idx_mmap, dtype=np.int32, count=seq_count, offset=offset
         )
         offset += sl_bytes
 
         sp_bytes = seq_count * 8
-        self._sequence_pointers = np.frombuffer(
+        self._sequence_pointers = make_memmap_view(
             idx_mmap, dtype=np.int64, count=seq_count, offset=offset
         )
         offset += sp_bytes
 
-        self._document_indices = np.frombuffer(
+        self._document_indices = make_memmap_view(
             idx_mmap, dtype=np.int64, count=doc_count, offset=offset
         )
 
@@ -146,11 +159,29 @@ class MMapIndexedDataset:
 
     @property
     def doc_lengths(self) -> np.ndarray:
+        """Materialize all document lengths.
+
+        Expensive: forces a full read of the memory-mapped ``sequence_lengths``
+        and ``document_indices`` arrays and allocates an int64 cumsum alongside
+        them. Prefer :meth:`doc_length` for single-document lookups.
+        """
         cumsum = np.zeros(len(self._sequence_lengths) + 1, dtype=np.int64)
         np.cumsum(self._sequence_lengths, out=cumsum[1:])
         starts = self._document_indices[:-1].astype(np.intp)
         ends = self._document_indices[1:].astype(np.intp)
         return (cumsum[ends] - cumsum[starts]).astype(np.int32)
+
+    def doc_length(self, idx: int) -> int:
+        """Length of a single document. O(sequences-per-doc), no full scan."""
+        if idx < 0:
+            idx += self._num_docs
+        if idx < 0 or idx >= self._num_docs:
+            return 0
+        seq_start = int(self._document_indices[idx])
+        seq_end = int(self._document_indices[idx + 1])
+        if seq_end - seq_start == 1:
+            return int(self._sequence_lengths[seq_start])
+        return int(self._sequence_lengths[seq_start:seq_end].sum())
 
     def _read_sequence(self, seq_idx: int) -> np.ndarray:
         pointer = int(self._sequence_pointers[seq_idx])
@@ -215,6 +246,14 @@ class ArrayRecordDocDataset:
     def doc_lengths(self) -> np.ndarray:
         return self._doc_lengths_arr
 
+    def doc_length(self, idx: int) -> int:
+        """Length of a single document."""
+        if idx < 0:
+            idx += self._total_docs
+        if idx < 0 or idx >= self._total_docs:
+            return 0
+        return int(self._doc_lengths_arr[idx])
+
 
 class MultiFileIndexedDataset:
     """Concatenates multiple sub-datasets discovered from *.idx files in a directory.
@@ -277,7 +316,22 @@ class MultiFileIndexedDataset:
 
     @property
     def doc_lengths(self) -> np.ndarray:
-        return np.concatenate([ds.doc_lengths for ds in self._datasets])
+        result = np.empty(self._total_len, dtype=np.int32)
+        offset = 0
+        for ds in self._datasets:
+            n = len(ds)
+            result[offset : offset + n] = ds.doc_lengths
+            offset += n
+        return result
+
+    def doc_length(self, idx: int) -> int:
+        """Length of a single document. Dispatches to the owning shard."""
+        if idx < 0:
+            idx += self._total_len
+        if idx < 0 or idx >= self._total_len:
+            return 0
+        ds_id = self._find_dataset(idx)
+        return self._datasets[ds_id].doc_length(idx - self._offsets[ds_id])
 
     def _find_dataset(self, idx: int) -> int:
         lo, hi = 0, len(self._offsets) - 1

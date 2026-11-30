@@ -198,9 +198,7 @@ def _create_fixed_arecord_iterator(config, mesh):
 def _build_synthetic_source(config) -> SyntheticDataSource:
     """Build a synthetic data source for debugging."""
     seq_len = config.max_target_length
-    num_samples = config.steps * int(
-        config.per_device_batch_size * jax.device_count()
-    )
+    num_samples = config.steps * int(config.global_batch_size_to_load)
     # Use vocab_size from megatext config
     vocab_size = int(config.vocab_size)
     max_logging.log(f"Synthetic data: {num_samples} samples, seq_len={seq_len}, vocab_size={vocab_size}")
@@ -212,16 +210,21 @@ def _build_data_source(config, split_index: int):
     split = _parse_split(config.data_split)
     entries = _parse_data_path(config.dataset_path)
 
-    total_num_samples = config.steps * int(config.per_device_batch_size * jax.device_count())
+    # global_batch_size_to_load already includes gradient accumulation (and the
+    # real-data expansion factor), matching what the loader consumes per step.
+    total_num_samples = config.steps * int(config.global_batch_size_to_load)
     total_weight = sum(w for w, _ in entries)
 
     data_type = config.dataset_type
     sources = []
     weights = []
+    total_samples = 0
     for weight, path in entries:
         # Per-source num_samples (Megatron: weight * total * 1.005 margin)
         norm_weight = weight / total_weight
         num_samples = int(math.ceil(total_num_samples * norm_weight * 1.005))
+        # Set the blend size based on the actual requested sample count.
+        total_samples += num_samples
 
         src = DocumentDataSource(
             data_path=path,
@@ -246,7 +249,6 @@ def _build_data_source(config, split_index: int):
     if len(sources) == 1:
         return sources[0]
 
-    total_samples = sum(len(s) for s in sources)
     return BlendedDataSource(sources, weights, size=total_samples)
 
 
