@@ -1,9 +1,6 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/megatext-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/brand/megatext-light.svg">
-    <img src="assets/brand/megatext-light.svg" width="300" alt="MegaText">
-  </picture>
+  <img src="assets/brand/megatext-light.svg#gh-light-mode-only" width="300" alt="MegaText">
+  <img src="assets/brand/megatext-dark.svg#gh-dark-mode-only" width="300" alt="MegaText">
   <h3>Simple, performant, and scalable JAX LLM pretraining.</h3>
 </div>
 
