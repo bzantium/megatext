@@ -217,11 +217,15 @@ class ArrayRecordDocDataset:
 
         # Infer the token width from the first non-empty record (uint16 or int32,
         # as the writers produce). Anything else would be decoded as garbage, so fail.
-        nonempty = np.flatnonzero(self._doc_lengths_arr)
-        if len(nonempty) == 0:
+        lengths = self._doc_lengths_arr
+        head = np.flatnonzero(lengths[:1024])  # usually the first record; avoids scanning a huge index
+        if len(head):
+            first = int(head[0])
+        else:
+            first = int(np.argmax(lengths != 0)) if len(lengths) else 0
+        if len(lengths) == 0 or lengths[first] == 0:
             self._token_dtype = np.int32
         else:
-            first = int(nonempty[0])
             n_bytes = len(self._reader.read([first])[0])
             n_tokens = int(self._doc_lengths_arr[first])
             if n_bytes == n_tokens * 2:

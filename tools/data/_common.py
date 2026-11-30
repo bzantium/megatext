@@ -57,8 +57,9 @@ class Tokenizer:
 
             self._tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
             self._vocab_size = self._tok.vocab_size
-            # len() also counts added special tokens, which vocab_size leaves out.
-            self._num_ids = len(self._tok)
+            # Ids can run past vocab_size (added special tokens) and past len()
+            # (gaps in the id range), so take the highest id the tokenizer knows.
+            self._num_ids = max(len(self._tok), max(self._tok.get_vocab().values()) + 1)
             self._eos_id = self._tok.eos_token_id or 0
             self._pad_id = self._tok.pad_token_id if self._tok.pad_token_id is not None else 0
         elif type == "sentencepiece":
@@ -92,7 +93,7 @@ class Tokenizer:
 
     @property
     def num_ids(self) -> int:
-        """Number of token ids the tokenizer can emit, including added special tokens."""
+        """One past the highest token id the tokenizer can emit, including added special tokens."""
         return self._num_ids
 
     @property
