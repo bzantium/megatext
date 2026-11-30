@@ -1,4 +1,5 @@
-project_name: lse-team
+# Copy this file and fill in your own project, zone and cluster before submitting.
+project_name: <your-gcp-project>
 zone: us-west4-a
 cluster_name: tpu
 tpu_type: v5litepod-256

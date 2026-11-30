@@ -1,10 +1,11 @@
 """Submit xpk workloads to GKE.
 
 Usage:
-    python gke/submit.py pretrain --infra gke/infra/v5e.yaml gke/jobs/pretrain_qwen3_swa_8b_stage1.yaml
-    python gke/submit.py profile --infra gke/infra/v5e.yaml gke/jobs/train/pretrain_qwen3_8b_stage1.yaml
-    python gke/submit.py autotune --infra gke/infra/v5e.yaml --include-sa-block gke/jobs/pretrain_qwen3_swa_8b_stage1.yaml
-    python gke/submit.py run --infra gke/infra/v5e.yaml gke/jobs/test/test_pretrain.sh
+    python gke/submit.py pretrain --infra gke/infra/v5e.yaml gke/jobs/train/example.yaml
+    python gke/submit.py profile --infra gke/infra/v5e.yaml gke/jobs/train/example.yaml
+    python gke/submit.py autotune --infra gke/infra/v5e.yaml --include-sa-block gke/jobs/train/example.yaml
+    python gke/submit.py pretrain --infra gke/infra/v5e.yaml --smoke-run gke/jobs/test/example.yaml
+    python gke/submit.py run --infra gke/infra/v5e.yaml path/to/script.sh
 """
 
 from __future__ import annotations
@@ -130,6 +131,11 @@ def _force_delete(*, project, zone, cluster, workload_name, dry_run) -> None:
 def _resolve_infra(args):
     """Resolve infrastructure config from infra YAML + CLI overrides."""
     infra = load_yaml(args.infra)
+    placeholders = [k for k in ("project_name", "zone", "cluster_name") if "<" in str(infra.get(k, ""))]
+    if placeholders:
+        raise SystemExit(
+            f"{args.infra}: fill in {', '.join(placeholders)} first (copy the file and replace the <...> values)."
+        )
     return {
         "project": infra["project_name"],
         "zone": infra["zone"],
