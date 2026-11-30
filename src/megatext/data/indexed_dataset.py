@@ -50,8 +50,16 @@ _NUMPY_TO_DTYPE_CODE = {v: k for k, v in _DTYPE_CODE_TO_NUMPY.items()}
 
 
 def make_memmap_view(mm: np.memmap, dtype, count: int, offset: int) -> np.memmap:
-    itemsize = np.dtype(dtype).itemsize
-    return mm[offset : offset + count * itemsize].view(dtype)
+    """A ``count``-element view of ``dtype`` at byte ``offset`` that stays a memmap.
+
+    Raises like ``np.frombuffer`` did when the file is too short.
+    """
+    nbytes = count * np.dtype(dtype).itemsize
+    if offset < 0 or offset + nbytes > mm.size:
+        raise ValueError(
+            f"index file is too short: need {nbytes} bytes at offset {offset}, file has {mm.size}"
+        )
+    return mm[offset : offset + nbytes].view(dtype)
 
 
 def write_index(path: str | Path, doc_lengths: np.ndarray) -> None:

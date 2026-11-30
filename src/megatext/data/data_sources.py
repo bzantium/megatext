@@ -245,7 +245,12 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         """
         doc_start, doc_end = self._doc_split
         key = json.dumps(
-            {"dataset_path": data_path, "split": f"{doc_start}:{doc_end}"},
+            {
+                "dataset_path": data_path,
+                "data_type": self._data_type,
+                "num_docs": len(self._backend),
+                "split": f"{doc_start}:{doc_end}",
+            },
             indent=4,
             sort_keys=True,
         )
@@ -383,6 +388,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
                 "sequence_length": seq_len,
                 "random_seed": seed,
                 "split": f"{split[0]}:{split[1]}",
+                "split_docs": f"{self._doc_split[0]}:{self._doc_split[1]}",
                 "num_epochs": num_epochs,
                 "num_samples": num_samples,
             },
@@ -426,9 +432,11 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         _cache_save(shuffle_idx_path, shuffle_index)
         max_logging.log(f"Built {len(sample_index) - 1} samples, cached to {cache_dir}")
 
-        # Remove ndarray on RAM
+        if _is_gcs(cache_dir):
+            # A GCS load reads the whole file into RAM, so keep the arrays we have.
+            return document_index, sample_index, shuffle_index
+        # Drop the in-RAM arrays and reopen the local cache as read-only memmaps.
         del document_index, sample_index, shuffle_index
-        # Reopen cached mmap file
         return _cache_load(doc_idx_path), _cache_load(sample_idx_path), _cache_load(shuffle_idx_path)
 
     def _load_or_build_packed_indices(
@@ -451,6 +459,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
                 "sequence_length": seq_len,
                 "random_seed": seed,
                 "split": f"{split[0]}:{split[1]}",
+                "split_docs": f"{self._doc_split[0]}:{self._doc_split[1]}",
                 "num_epochs": num_epochs,
                 "num_samples": num_samples,
                 "max_chunks_per_sample": max_chunks_per_sample,
@@ -493,9 +502,11 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         _cache_save(shuffle_idx_path, shuffle_index)
         max_logging.log(f"Built {len(sample_index) - 1} packed samples, cached to {cache_dir}")
 
-        # Remove ndarray on RAM
+        if _is_gcs(cache_dir):
+            # A GCS load reads the whole file into RAM, so keep the arrays we have.
+            return chunk_index, sample_index, shuffle_index
+        # Drop the in-RAM arrays and reopen the local cache as read-only memmaps.
         del document_index, chunk_index, sample_index, shuffle_index
-        # Reopen cached mmap file
         return _cache_load(chunk_idx_path), _cache_load(sample_idx_path), _cache_load(shuffle_idx_path)
 
 
