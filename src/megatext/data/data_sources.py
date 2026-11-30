@@ -389,6 +389,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
                 "random_seed": seed,
                 "split": f"{split[0]}:{split[1]}",
                 "split_docs": f"{self._doc_split[0]}:{self._doc_split[1]}",
+                **({"document_index_dtype": "int64"} if self._num_split_docs > np.iinfo(np.int32).max else {}),
                 "num_epochs": num_epochs,
                 "num_samples": num_samples,
             },
@@ -460,6 +461,7 @@ class DocumentDataSource(grain.RandomAccessDataSource):
                 "random_seed": seed,
                 "split": f"{split[0]}:{split[1]}",
                 "split_docs": f"{self._doc_split[0]}:{self._doc_split[1]}",
+                **({"document_index_dtype": "int64"} if self._num_split_docs > np.iinfo(np.int32).max else {}),
                 "num_epochs": num_epochs,
                 "num_samples": num_samples,
                 "max_chunks_per_sample": max_chunks_per_sample,
@@ -510,18 +512,28 @@ class DocumentDataSource(grain.RandomAccessDataSource):
         return _cache_load(chunk_idx_path), _cache_load(sample_idx_path), _cache_load(shuffle_idx_path)
 
 
+def _document_index_dtype(num_documents: int) -> type:
+    """int32 while document ids fit in it, int64 beyond (sources over ~2.1B documents).
+
+    int32 keeps the index half the size for ordinary sources; past 2**31 - 1
+    documents, int32 ids would silently wrap to negative values.
+    """
+    return np.int32 if num_documents <= np.iinfo(np.int32).max else np.int64
+
+
 def _build_document_index(
     num_documents: int, num_epochs: int, rng: np.random.RandomState
 ) -> np.ndarray:
-    """Shuffled document ordering for N epochs. Returns 1-D int32 array.
+    """Shuffled document ordering for N epochs. Returns a 1-D int32 or int64 array.
 
     Fills one pre-allocated output array in place, epoch-by-epoch, instead of
     building a Python list of per-epoch arrays and np.concatenate them at the end.
     """
-    result = np.empty(num_documents * num_epochs, dtype=np.int32)
+    dtype = _document_index_dtype(num_documents)
+    result = np.empty(num_documents * num_epochs, dtype=dtype)
     for i in range(num_epochs):
         epoch = result[i * num_documents : (i + 1) * num_documents]
-        epoch[:] = np.arange(num_documents, dtype=np.int32)
+        epoch[:] = np.arange(num_documents, dtype=dtype)
         rng.shuffle(epoch)
     return result
 

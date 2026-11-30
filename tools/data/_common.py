@@ -57,6 +57,8 @@ class Tokenizer:
 
             self._tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
             self._vocab_size = self._tok.vocab_size
+            # len() also counts added special tokens, which vocab_size leaves out.
+            self._num_ids = len(self._tok)
             self._eos_id = self._tok.eos_token_id or 0
             self._pad_id = self._tok.pad_token_id if self._tok.pad_token_id is not None else 0
         elif type == "sentencepiece":
@@ -64,6 +66,7 @@ class Tokenizer:
 
             self._tok = spm.SentencePieceProcessor(model_file=path)
             self._vocab_size = self._tok.get_piece_size()
+            self._num_ids = self._vocab_size
             self._eos_id = self._tok.eos_id()
             self._pad_id = self._tok.pad_id() if self._tok.pad_id() >= 0 else 0
         else:
@@ -86,6 +89,11 @@ class Tokenizer:
     @property
     def vocab_size(self) -> int:
         return self._vocab_size
+
+    @property
+    def num_ids(self) -> int:
+        """Number of token ids the tokenizer can emit, including added special tokens."""
+        return self._num_ids
 
     @property
     def eos_id(self) -> int:
