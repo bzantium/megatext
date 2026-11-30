@@ -230,7 +230,8 @@ class TestShuffleIndex:
 
     def test_separate_final_epoch_auto(self):
         """Auto 80% threshold computation."""
-        from megatext.data.data_sources import _build_document_index, _build_sample_index
+        from megatext.data.data_sources import _build_document_index
+        from megatext.data.packing import build_greedy_sample_index
 
         # Create a scenario with multiple epochs
         num_docs = 10
@@ -239,13 +240,12 @@ class TestShuffleIndex:
 
         # 3 epochs
         document_index = _build_document_index(num_docs, 3, rng)
-        sample_index = _build_sample_index(document_index, doc_lengths, seq_len=20, add_extra_token=True)
+        sample_index = build_greedy_sample_index(document_index, doc_lengths, seq_len=20, add_extra_token=True, num_epochs=3)
         total_samples = len(sample_index) - 1
 
         rng2 = np.random.RandomState(42)
         shuffle_index = _build_shuffle_index_with_separate_epoch(
-            sample_index, document_index, num_docs, 3,
-            num_samples=total_samples, total_samples=total_samples, rng=rng2,
+            sample_index, num_docs, 3, total_samples, rng2,
         )
         # Should be a valid permutation
         assert len(shuffle_index) == total_samples

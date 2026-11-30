@@ -24,6 +24,12 @@ import numpy as np
 from megatext.data._helpers import build_best_fit_sample_idx, build_greedy_sample_idx
 from megatext.utils import logging as max_logging
 
+def _index_for_cpp(document_index: np.ndarray) -> np.ndarray:
+    """Pass int32 and int64 indices to C++ as is; only other dtypes are converted."""
+    if document_index.dtype in (np.int32, np.int64):
+        return np.ascontiguousarray(document_index)
+    return document_index.astype(np.int64)
+
 
 def build_greedy_sample_index(
     document_index: np.ndarray,
@@ -39,11 +45,12 @@ def build_greedy_sample_index(
     Each row = (doc_index_position, offset_within_doc).
     """
     if tokens_per_epoch <= 0:
-        tokens_per_epoch = int(np.sum(doc_lengths[document_index]))
+        # One epoch covers every document once.
+        tokens_per_epoch = int(doc_lengths.sum(dtype=np.int64))
 
     return build_greedy_sample_idx(
         doc_lengths.astype(np.int32, copy=False),
-        document_index.astype(np.int64, copy=False),
+        _index_for_cpp(document_index),
         seq_len,
         num_epochs,
         tokens_per_epoch,
@@ -77,12 +84,13 @@ def build_packed_sample_index(
         sample_index: ``[M+1]`` int64 — boundaries into chunk_index.
     """
     if tokens_per_epoch <= 0:
-        tokens_per_epoch = int(np.sum(doc_lengths[document_index]))
+        # One epoch covers every document once.
+        tokens_per_epoch = int(doc_lengths.sum(dtype=np.int64))
 
     max_chunks_cpp = max_chunks_per_sample if max_chunks_per_sample > 0 else -1
     chunk_index, sample_index = build_best_fit_sample_idx(
         doc_lengths.astype(np.int32, copy=False),
-        document_index.astype(np.int64, copy=False),
+        _index_for_cpp(document_index),
         seq_len,
         num_epochs,
         tokens_per_epoch,
@@ -91,9 +99,5 @@ def build_packed_sample_index(
         max_chunks_cpp,
     )
     num_samples = len(sample_index) - 1
-    num_full = int(np.sum(doc_lengths[document_index] // seq_len))
-    num_packed = num_samples - num_full
-    max_logging.log(
-        f"Packing (best_fit/C++): {num_full} full + {num_packed} packed = {num_samples} samples"
-    )
+    max_logging.log(f"Packing (best_fit/C++): {num_samples} samples from {len(chunk_index)} chunks")
     return np.asarray(chunk_index, dtype=np.int64), np.asarray(sample_index, dtype=np.int64)

@@ -54,3 +54,35 @@ def test_arecord_token_width(tmp_path, dtype, ok):
     else:
         with pytest.raises(ValueError, match="bytes per token"):
             ArrayRecordDocDataset(prefix)
+
+
+@pytest.mark.parametrize("builder", ["greedy", "best_fit"])
+def test_cpp_builders_accept_int32_and_int64_indices(builder):
+    """Both index dtypes bind to their own C++ overload and give the same result."""
+    from megatext.data import packing
+
+    rng = np.random.RandomState(0)
+    doc_lengths = rng.randint(1, 300, size=200).astype(np.int32)
+    idx64 = np.concatenate([rng.permutation(200) for _ in range(2)]).astype(np.int64)
+    idx32 = idx64.astype(np.int32)
+    assert packing._index_for_cpp(idx32).dtype == np.int32
+    if builder == "greedy":
+        a = packing.build_greedy_sample_index(idx32, doc_lengths, seq_len=64, num_epochs=2)
+        b = packing.build_greedy_sample_index(idx64, doc_lengths, seq_len=64, num_epochs=2)
+        np.testing.assert_array_equal(a, b)
+    else:
+        a = packing.build_packed_sample_index(idx32, doc_lengths, seq_len=64, num_epochs=2)
+        b = packing.build_packed_sample_index(idx64, doc_lengths, seq_len=64, num_epochs=2)
+        for x, y in zip(a, b):
+            np.testing.assert_array_equal(x, y)
+
+
+def test_greedy_default_tokens_per_epoch_with_epochs():
+    """Without tokens_per_epoch, two epochs must not count the tokens twice."""
+    from megatext.data.packing import build_greedy_sample_index
+
+    doc_lengths = np.array([50] * 10, dtype=np.int32)
+    document_index = np.concatenate([np.arange(10), np.arange(10)]).astype(np.int32)
+    implicit = build_greedy_sample_index(document_index, doc_lengths, seq_len=20, num_epochs=2)
+    explicit = build_greedy_sample_index(document_index, doc_lengths, seq_len=20, num_epochs=2, tokens_per_epoch=500)
+    np.testing.assert_array_equal(implicit, explicit)
