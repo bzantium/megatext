@@ -73,8 +73,8 @@ def text_to_arecord(
 
     # Determine vocab size to pick dtype
     tok = Tokenizer(tokenizer_path, type=tokenizer_type)
-    out_dtype = np.uint16 if tok.vocab_size < 65536 else np.int32
-    logging.info("Vocab size: %d, token dtype: %s", tok.vocab_size, out_dtype)
+    out_dtype = np.uint16 if tok.num_ids <= 65536 else np.int32
+    logging.info("Vocab size: %d (%d ids with added tokens), token dtype: %s", tok.vocab_size, tok.num_ids, out_dtype)
 
     writer = ShardedArrayRecordWriter(output_dir, max_bytes, shard_idx=shard_idx, prefix=prefix)
     doc_count = 0

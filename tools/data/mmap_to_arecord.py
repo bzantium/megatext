@@ -40,15 +40,19 @@ def mmap_to_arecord(
     num_docs = len(dataset)
     logging.info("Opened %s: %d documents", input, num_docs)
 
-    # Use the dtype from the mmap dataset header
-    out_dtype = dataset._dtype
-    logging.info("Using %s for token storage (from dataset header)", out_dtype)
+    # ArrayRecordDocDataset reads uint16 or int32 tokens, so map the mmap header dtype
+    # to one of those (Megatron .bin files can also be uint8, int8, int16 or int64).
+    out_dtype = np.uint16 if np.dtype(dataset._dtype).itemsize <= 2 else np.int32
+    logging.info("Using %s for token storage (mmap header: %s)", np.dtype(out_dtype).name, np.dtype(dataset._dtype).name)
+    int32_max = np.iinfo(np.int32).max
 
     doc_lengths = dataset.doc_lengths
     writer = ShardedArrayRecordWriter(output, max_bytes, shard_idx=shard_idx, prefix=prefix)
 
     for doc_idx in range(num_docs):
         tokens = dataset[doc_idx]
+        if out_dtype is np.int32 and len(tokens) and int(tokens.max()) > int32_max:
+            raise ValueError(f"document {doc_idx} has a token id above {int32_max}; it cannot be stored as int32")
         writer.write(tokens.astype(out_dtype).tobytes(), doc_length=int(doc_lengths[doc_idx]))
 
         if (doc_idx + 1) % 10000 == 0:

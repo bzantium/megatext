@@ -215,14 +215,28 @@ class ArrayRecordDocDataset:
                 f"but arecord file has {self._total_docs} records"
             )
 
-        first_record = self._reader.read([0])[0]
-        n_bytes = len(first_record)
-        if n_bytes == self._doc_lengths_arr[0] * 2:
-            self._token_dtype = np.uint16
-        elif n_bytes == self._doc_lengths_arr[0] * 4:
+        # Infer the token width from the first non-empty record (uint16 or int32,
+        # as the writers produce). Anything else would be decoded as garbage, so fail.
+        lengths = self._doc_lengths_arr
+        head = np.flatnonzero(lengths[:1024])  # usually the first record; avoids scanning a huge index
+        if len(head):
+            first = int(head[0])
+        else:
+            first = int(np.argmax(lengths != 0)) if len(lengths) else 0
+        if len(lengths) == 0 or lengths[first] == 0:
             self._token_dtype = np.int32
         else:
-            self._token_dtype = np.int32
+            n_bytes = len(self._reader.read([first])[0])
+            n_tokens = int(self._doc_lengths_arr[first])
+            if n_bytes == n_tokens * 2:
+                self._token_dtype = np.uint16
+            elif n_bytes == n_tokens * 4:
+                self._token_dtype = np.int32
+            else:
+                raise ValueError(
+                    f"{arecord_path}: record {first} has {n_bytes} bytes for {n_tokens} tokens; "
+                    "expected 2 (uint16) or 4 (int32) bytes per token"
+                )
 
     def __len__(self) -> int:
         return self._total_docs
