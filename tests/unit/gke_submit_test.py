@@ -37,7 +37,7 @@ submit = _load_submit_module()
 def test_build_profile_job_overrides_synthetic_inputs_without_mutating_source():
   base_job = {
       "workload_name": "pretrain-qwen3",
-      "bucket": "lmt-tpu-datasets",
+      "bucket": "my-bucket",
       "mount_path": "/mnt/bucket",
       "config": {
           "run_name": "pretrain-qwen3",
@@ -80,7 +80,7 @@ def test_build_profile_job_overrides_synthetic_inputs_without_mutating_source():
   assert profile_job["config"]["jax_cache_dir"] == ""
 
   assert base_job["workload_name"] == "pretrain-qwen3"
-  assert base_job["bucket"] == "lmt-tpu-datasets"
+  assert base_job["bucket"] == "my-bucket"
   assert base_job["mount_path"] == "/mnt/bucket"
   assert base_job["config"]["run_name"] == "pretrain-qwen3"
   assert base_job["config"]["dataset_type"] == "fixed_arecord"
@@ -91,7 +91,7 @@ def test_build_profile_job_overrides_synthetic_inputs_without_mutating_source():
 def test_build_profile_job_keeps_real_dataset_mounts_when_not_synthetic():
   base_job = {
       "workload_name": "pretrain-qwen3",
-      "bucket": "lmt-tpu-datasets",
+      "bucket": "my-bucket",
       "mount_path": "/mnt/bucket",
       "config": {
           "run_name": "pretrain-qwen3",
@@ -109,7 +109,7 @@ def test_build_profile_job_keeps_real_dataset_mounts_when_not_synthetic():
       dataset_type="fixed_arecord",
   )
 
-  assert profile_job["bucket"] == "lmt-tpu-datasets"
+  assert profile_job["bucket"] == "my-bucket"
   assert profile_job["mount_path"] == "/mnt/bucket"
   assert profile_job["config"]["dataset_type"] == "fixed_arecord"
   assert profile_job["config"]["dataset_path"] == "/mnt/bucket/data"

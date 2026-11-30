@@ -61,7 +61,7 @@ python gke/submit.py pretrain \
 
 ```bash
 python -m megatext.conversion.convert megatext-to-hf \
-  --megatext-model-path gs://lmt-tpu-datasets/experiments/ryan/pretrain-qwen3-swa-8b-stage1/checkpoints/8000/items \
+  --megatext-model-path gs://<your-gcs-bucket>/experiments/<your-user>/<your-run-name>/checkpoints/8000/items \
   --output-dir /tmp/qwen3_swa_8b_step8000_hf \
   --hf-config-path /tmp/qwen3_swa_8b_hf_template \
   --scan-layers

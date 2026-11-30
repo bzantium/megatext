@@ -1,10 +1,10 @@
 """Submit xpk workloads to GKE.
 
 Usage:
-    python gke/submit.py pretrain --infra gke/infra/v5e.yaml gke/jobs/pretrain_qwen3_swa_8b_stage1.yaml
-    python gke/submit.py profile --infra gke/infra/v5e.yaml gke/jobs/train/pretrain_qwen3_8b_stage1.yaml
-    python gke/submit.py autotune --infra gke/infra/v5e.yaml --include-sa-block gke/jobs/pretrain_qwen3_swa_8b_stage1.yaml
-    python gke/submit.py run --infra gke/infra/v5e.yaml gke/jobs/test/test_pretrain.sh
+    python gke/submit.py pretrain --infra gke/infra/v5e.yaml gke/jobs/train/example.yaml
+    python gke/submit.py profile --infra gke/infra/v5e.yaml gke/jobs/train/example.yaml
+    python gke/submit.py autotune --infra gke/infra/v5e.yaml --include-sa-block gke/jobs/train/example.yaml
+    python gke/submit.py run --infra gke/infra/v5e.yaml gke/jobs/test/example.yaml
 """
 
 from __future__ import annotations

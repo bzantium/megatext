@@ -1,4 +1,4 @@
-project_name: lse-team
+project_name: <your-gcp-project>
 zone: us-west4-a
 cluster_name: tpu
 tpu_type: v5litepod-256
